@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Typography, Box, Paper, MenuItem, Select, FormControl, InputLabel } from '@mui/material';
+import { Typography, Box, Paper, MenuItem, Select, FormControl, InputLabel, Snackbar, Alert } from '@mui/material';
 import Button from 'react-bootstrap/Button';
 import Editor from '@monaco-editor/react';
 import { auth, db } from '../firebase/config';
@@ -19,11 +19,26 @@ const LANGUAGE_TEMPLATES = {
   'C++': `class Solution {\npublic:\n    void solve() {\n        // Your code here\n    }\n};`
 };
 
+const MIN_LEFT_WIDTH = 200;
+const MAX_LEFT_WIDTH = 800;
+const KEYBOARD_RESIZE_STEP = 20;
+
+const clampWidth = (width) => Math.max(MIN_LEFT_WIDTH, Math.min(width, MAX_LEFT_WIDTH));
+
 function ProblemDetail({ problem, onBack }) {
   const [solution, setSolution] = useState('');
   const [language, setLanguage] = useState('Java');
   const [submitting, setSubmitting] = useState(false);
   const [leftWidth, setLeftWidth] = useState(400); // Initial width of the description panel
+  const [toast, setToast] = useState({ open: false, message: '', severity: 'success' });
+
+  const showToast = (message, severity) => setToast({ open: true, message, severity });
+  const closeToast = (_event, reason) => {
+    if (reason === 'clickaway') {
+      return;
+    }
+    setToast(prev => ({ ...prev, open: false }));
+  };
 
   useEffect(() => {
     setSolution(LANGUAGE_TEMPLATES[language] || '');
@@ -32,7 +47,7 @@ function ProblemDetail({ problem, onBack }) {
   const handleSubmit = async () => {
     const user = auth.currentUser;
     if (!user) {
-      alert('Please login to submit your solution.');
+      showToast('Please log in to submit your solution.', 'warning');
       return;
     }
 
@@ -46,34 +61,56 @@ function ProblemDetail({ problem, onBack }) {
         problemId: problem.id,
         problemName: problem.problem
       }, { merge: true });
-      alert('Solution submitted successfully!');
+      showToast('Solution submitted successfully!', 'success');
     } catch (err) {
       console.error(err);
-      alert('Failed to submit solution: ' + err.message);
+      showToast('Failed to submit solution: ' + err.message, 'error');
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Resizing logic
+  // Resizing logic. Pointer events cover mouse, touch and pen.
   const startResizing = useCallback((e) => {
+    e.preventDefault();
     const startX = e.clientX;
     const startWidth = leftWidth;
 
-    const onMouseMove = (moveEvent) => {
-      const currentX = moveEvent.clientX;
-      const diff = currentX - startX;
-      setLeftWidth(Math.max(200, Math.min(startWidth + diff, 800))); // Constrain width
+    // Stop the drag from selecting text on the page
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (moveEvent) => {
+      setLeftWidth(clampWidth(startWidth + moveEvent.clientX - startX));
     };
 
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
+    const stopResizing = () => {
+      document.body.style.userSelect = previousUserSelect;
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', stopResizing);
+      document.removeEventListener('pointercancel', stopResizing);
     };
 
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', stopResizing);
+    document.addEventListener('pointercancel', stopResizing);
   }, [leftWidth]);
+
+  const handleResizerKeyDown = (e) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setLeftWidth(w => clampWidth(w - KEYBOARD_RESIZE_STEP));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setLeftWidth(w => clampWidth(w + KEYBOARD_RESIZE_STEP));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setLeftWidth(MIN_LEFT_WIDTH);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setLeftWidth(MAX_LEFT_WIDTH);
+    }
+  };
 
   return (
     <Box sx={{ width: '100%', mt: 2, px: 2 }}>
@@ -115,13 +152,23 @@ function ProblemDetail({ problem, onBack }) {
 
         {/* Resizer Handle */}
         <Box
-          onMouseDown={startResizing}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize description panel"
+          aria-valuenow={leftWidth}
+          aria-valuemin={MIN_LEFT_WIDTH}
+          aria-valuemax={MAX_LEFT_WIDTH}
+          tabIndex={0}
+          onPointerDown={startResizing}
+          onKeyDown={handleResizerKeyDown}
           sx={{
             width: 8,
+            flexShrink: 0,
             cursor: 'col-resize',
+            touchAction: 'none', // Keep touch drags from scrolling the page
             backgroundColor: '#eee',
             transition: 'background-color 0.2s',
-            '&:hover': { backgroundColor: '#ccc' }
+            '&:hover, &:focus-visible': { backgroundColor: '#ccc', outline: 'none' }
           }}
         />
 
@@ -188,6 +235,17 @@ function ProblemDetail({ problem, onBack }) {
           </Box>
         </Paper>
       </Box>
+
+      <Snackbar
+        open={toast.open}
+        autoHideDuration={4000}
+        onClose={closeToast}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert onClose={closeToast} severity={toast.severity} variant="filled" sx={{ width: '100%' }}>
+          {toast.message}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 }
